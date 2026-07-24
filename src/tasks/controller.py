@@ -2,52 +2,47 @@
 from src.tasks.dtos import TaskSchema
 from sqlalchemy.orm import Session
 from src.tasks.models import TaskModel
-from fastapi import HTTPException
+from src.users.models import UserModel
+from fastapi import HTTPException, status
+from sqlalchemy import desc
 
-def create_task(body:TaskSchema, db:Session):
+def create_task(body:TaskSchema, db:Session, user:UserModel):
     data = body.model_dump()
+    print(f"User details: {user}")
     new_task = TaskModel(
         title = data["title"],
         description = data["description"],
+        user_id = user.id,
     )
     db.add(new_task)
     db.commit()
     db.refresh(new_task)
     
     return new_task
-    # return {
-    #     "message": "Task Cretaed successfully",
-    #     "data": new_task
-    # }
 
+def get_tasks(db:Session, user:UserModel):
+    tasks = db.query(TaskModel).filter(TaskModel.user_id == user.id).order_by(desc(TaskModel.id)).all()
 
-def get_tasks(db:Session):
-    tasks = db.query(TaskModel).all()
     return tasks
-    # return {
-    #     "status": 200,
-    #     "message": "List of Tasks",
-    #     "data": tasks
-    # }
 
-
-def get_one_task(task_id:int, db):
+def get_one_task(task_id:int, db:Session, user:UserModel):
     one_task = db.query(TaskModel).get(task_id)
     if not one_task:
-        raise HTTPException(404, detail="Task Id is incorrect")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task Id is incorrect")
+
+    if one_task.user_id != user.id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized edit")
     
     return one_task
-    # return {
-    #     "status": 200,
-    #     "message": "Task fetch Successfully",
-    #     "data": one_task
-    # }
 
 
-def update_task(body:TaskSchema, task_id:int, db:Session):
+def update_task(body:TaskSchema, task_id:int, db:Session, user:UserModel):
     one_task = db.query(TaskModel).get(task_id)
     if not one_task:
-        raise HTTPException(404, detail="Task id is incorrect")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task id is incorrect")
+
+    if one_task.user_id != user.id:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized update")
     
     request = body.model_dump()
     for field, value in request.items():
@@ -58,22 +53,17 @@ def update_task(body:TaskSchema, task_id:int, db:Session):
     db.refresh(one_task)
     
     return one_task
-    # return {
-    #     "status": 200,
-    #     "message": "Task Updated successfully",
-    #     "data": one_task
-    # }
 
-def delete_task(task_id:int, db):
+def delete_task(task_id:int, db:Session, user:UserModel):
     one_task = db.query(TaskModel).get(task_id)
     if not one_task:
-        raise HTTPException(404, detail="Task id is incorrect")
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Task id is incorrect")
+
+    if one_task.user_id != user.id:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized delete")
     
     db.delete(one_task)
     db.commit()
 
     return None
-    # return {
-    #     "status": 204,
-    #     "message": "Task deleted successfully",
-    # }
+    
