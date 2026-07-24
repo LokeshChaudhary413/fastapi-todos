@@ -26,7 +26,7 @@ def is_authenticated(request:Request, db:Session=Depends(get_db)):
         expire_datetime = datetime.fromtimestamp(expire_time, tz=timezone.utc)
         current_time = datetime.now(timezone.utc)
         duration = expire_datetime - current_time
-        print( duration, expire_datetime, current_time)
+        print(f"User Id: {user_id} and Session Active Time: {duration}")
 
         user = db.query(UserModel).filter(UserModel.id == user_id).first()
         if not user:

@@ -1,4 +1,4 @@
-from sqlalchemy import Column, Integer, String, Boolean
+from sqlalchemy import Column, Integer, String, Boolean, ForeignKey
 from src.utils.db import Base
 
 class TaskModel(Base):
@@ -8,3 +8,5 @@ class TaskModel(Base):
     title = Column(String)
     description = Column(String)
     is_completed = Column(Boolean, default=True)
+
+    user_id = Column(ForeignKey("users.id", ondelete="CASCADE"))
