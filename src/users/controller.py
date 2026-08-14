@@ -1,14 +1,12 @@
-from fastapi import HTTPException, Request, status
-from src.users.dtos import UserSchema
+from fastapi import HTTPException, Request, status, Response
+from src.users.dtos import UserSchema, LoginRequestSchema, LoginResponseSchema, UserResponseSchema
 from src.users.models import UserModel
 from sqlalchemy.orm import Session
 from sqlalchemy import or_
 from pwdlib import PasswordHash
-import jwt
-from jwt.exceptions import InvalidTokenError
 from src.utils.settings import settings
-from datetime import datetime, timedelta, timezone
-
+from src.utils.schemas import SuccessResponseSchema
+from src.utils.helpers import create_access_token
 
 password_hash = PasswordHash.recommended()
 
@@ -19,7 +17,7 @@ def verify_password(plain_password, hashed_password):
     return password_hash.verify(plain_password, hashed_password)
 
 
-def register(body:UserSchema, db:Session):
+def register(body:UserSchema, request: Request, response: Response, db:Session):
     try: 
         is_user = db.query(UserModel).filter(UserModel.email == body.email).first()
         if is_user:
@@ -46,60 +44,122 @@ def register(body:UserSchema, db:Session):
         db.commit()
         db.refresh(new_user)
 
-        return new_user
+        token = create_access_token(new_user.id)
+        max_age = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        
+        x_client = request.headers.get("x-client", "").lower()
+        if x_client == "web":
+            response.set_cookie(
+                key="access_token",
+                value=token,
+                httponly=True,
+                secure=False,
+                samesite="lax",
+                max_age=max_age
+            )
+
+        return SuccessResponseSchema[LoginResponseSchema](
+            message="User registered successfully",
+            data=LoginResponseSchema(
+                access_token=token,
+                token_type="bearer",
+                expires_in=max_age,
+                user=UserResponseSchema(
+                    id=new_user.id,
+                    first_name=new_user.first_name,
+                    last_name=new_user.last_name,
+                    username=new_user.username,
+                    email=new_user.email,
+                    is_active=new_user.is_active,
+                )
+            )
+        )
     
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
 
-def login(request:Request, db:Session):
-    is_user = (
-        db.query(UserModel)
-        .filter(
-            or_(
-                UserModel.username == request.username,
-                UserModel.email == request.username
+def login(body: LoginRequestSchema, request: Request, response: Response, db: Session):
+    try:
+        is_user = (
+            db.query(UserModel)
+            .filter(
+                or_(
+                    UserModel.username == body.username,
+                    UserModel.email == body.username
+                )
+            )
+            .first()
+        )
+        if not is_user:
+            raise HTTPException(401, detail="Unauthorized")
+
+        if not verify_password(body.password, is_user.password):
+            raise HTTPException(401, detail="Unauthorized")
+
+        token = create_access_token(is_user.id)
+        max_age = settings.ACCESS_TOKEN_EXPIRE_MINUTES * 60
+        
+        x_client = request.headers.get("x-client", "").lower()
+        if x_client == "web":
+            response.set_cookie(
+                key="access_token",
+                value=token,
+                httponly=True,
+                secure=False,
+                samesite="lax",
+                max_age=max_age
+            )
+
+        return SuccessResponseSchema[LoginResponseSchema](
+            message="Login successful",
+            data=LoginResponseSchema(
+                access_token=token,
+                token_type="bearer",
+                expires_in=max_age,
+                user=UserResponseSchema(
+                    id=is_user.id,
+                    first_name=is_user.first_name,
+                    last_name=is_user.last_name,
+                    username=is_user.username,
+                    email=is_user.email,
+                    is_active=is_user.is_active,
+                )
             )
         )
-        .first()
+    
+    except HTTPException:
+        raise
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Login failed: {str(e)}")
+
+
+def get_me(user:UserModel):
+    return SuccessResponseSchema[UserResponseSchema](
+        message="User fetched successfully",
+        data=UserResponseSchema(
+            id=user.id,
+            first_name=user.first_name,
+            last_name=user.last_name,
+            username=user.username,
+            email=user.email,
+            is_active=user.is_active,
+        )
     )
-    if not is_user:
-        raise HTTPException(401, detail="Unauthorized")
 
-    if not verify_password(request.password, is_user.password):
-        raise HTTPException(401, detail="Unauthorized")
+def logout(request: Request, response: Response, user: UserModel):
+    x_client = request.headers.get("X-Client", "").lower()
+    if x_client == "web":
+        response.set_cookie(
+            key="access_token",
+            value="",
+            httponly=True,
+            secure=False,
+            samesite="lax",
+            max_age=0
+        )
+    return SuccessResponseSchema[None](
+        message="Logged out successfully",
+        data=None
+    )
 
-    expire_time = datetime.now(timezone.utc) + timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
-    print(expire_time - datetime.now(timezone.utc))
-    token = jwt.encode({"_id": is_user.id, "exp": expire_time}, settings.SECRET_KEY, algorithm=settings.ALGORITHM)
-
-    return {
-        "access_token": token
-    }
-
-
-def get_me(request:Request, db:Session):
-    token = request.headers.get('authorization')
-    # print(token)
-    if not token:
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized access")
-
-    try:
-        token = token.split(" ")[-1]
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        user_id = payload.get("_id")
-        expire_time = int(payload.get("exp"))
-
-        expire_datetime = datetime.fromtimestamp(expire_time, tz=timezone.utc)
-        current_time = datetime.now(timezone.utc)
-        duration = expire_datetime - current_time
-        print( duration, expire_datetime, current_time)
-
-        user = db.query(UserModel).filter(UserModel.id == user_id).first()
-        if not user:
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized access")
-
-        return user
-    except InvalidTokenError:
-        # print("Token expired ", e)
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Unauthorized access")
